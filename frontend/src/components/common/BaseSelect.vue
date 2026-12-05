@@ -66,7 +66,12 @@ const selectedOption = computed(() => {
   if (props.modelValue === null || props.modelValue === undefined || props.modelValue === '') {
     return null
   }
-  return props.options.find(opt => String(opt.value) === String(props.modelValue)) || null
+  const match = props.options.find(opt => String(opt.value) === String(props.modelValue))
+  if (match) return match
+  return {
+    value: props.modelValue,
+    label: String(props.modelValue)
+  }
 })
 
 const filteredOptions = computed(() => {

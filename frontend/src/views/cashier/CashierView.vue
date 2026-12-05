@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { api } from '@/api/client'
-import type { Invoice, CashierShift, Visit, Promo, BillingPayment } from '@/types'
+import type { Invoice, CashierShift, Visit, Promo, BillingPayment, InsuranceClaim, PettyCashTransaction } from '@/types'
 import { useUiStore } from '@/stores/ui'
 import { useAuthStore } from '@/stores/auth'
 import BaseButton from '@/components/common/BaseButton.vue'
@@ -30,14 +30,127 @@ import {
   Lock,
   Plus,
   Trash2,
-  QrCode
+  QrCode,
+  ShieldCheck,
+  Landmark,
+  FileSpreadsheet,
+  Layers,
+  TrendingDown
 } from 'lucide-vue-next'
 
 const uiStore = useUiStore()
 const authStore = useAuthStore()
 
 const loading = ref(false)
-const activeTab = ref<'antrean' | 'riwayat_shift'>('antrean')
+const activeTab = ref<'antrean' | 'riwayat_shift' | 'klaim_asuransi' | 'kas_kecil'>('antrean')
+
+// ==========================================
+// FASE 2: KLAIM ASURANSI & PIUTANG
+// ==========================================
+const claimsList = ref<InsuranceClaim[]>([])
+const isLoadingClaims = ref(false)
+const selectedClaimStatus = ref('SEMUA')
+
+async function fetchClaims() {
+  isLoadingClaims.value = true
+  try {
+    const statusParam = selectedClaimStatus.value === 'SEMUA' ? '' : selectedClaimStatus.value
+    const res = await api.get<InsuranceClaim[]>('/billing/claims', { status: statusParam })
+    if (res.success && res.data) {
+      claimsList.value = res.data
+    }
+  } catch (err) {
+    console.error('Failed to load claims:', err)
+  } finally {
+    isLoadingClaims.value = false
+  }
+}
+
+async function updateClaimStatus(id: string, newStatus: string, approvedAmount?: number) {
+  try {
+    const res = await api.patch(`/billing/claims/${id}/status`, {
+      status: newStatus,
+      approved_amount: approvedAmount || 0,
+      notes: `Status klaim diubah menjadi ${newStatus} oleh kasir`
+    })
+    if (res.success) {
+      uiStore.showToast(`Status klaim berhasil diperbarui: ${newStatus}`, 'success')
+      await fetchClaims()
+    }
+  } catch (err: any) {
+    uiStore.showToast(err.message || 'Gagal mengubah status klaim', 'error')
+  }
+}
+
+// ==========================================
+// FASE 2: KAS KECIL (PETTY CASH) & OPERASIONAL
+// ==========================================
+const pettyCashList = ref<PettyCashTransaction[]>([])
+const pettyCashSummary = ref<{ current_balance: number; today_expense: number; total_expense: number }>({
+  current_balance: 5000000,
+  today_expense: 0,
+  total_expense: 0
+})
+const isLoadingPettyCash = ref(false)
+const showPettyCashModal = ref(false)
+const isSubmittingPettyCash = ref(false)
+const pettyCashForm = ref({
+  transaction_type: 'EXPENSE',
+  expense_category: 'ATK_PERCETAKAN',
+  amount: 50000,
+  recipient: '',
+  notes: '',
+  receipt_proof: ''
+})
+
+async function fetchPettyCash() {
+  isLoadingPettyCash.value = true
+  try {
+    const [listRes, sumRes] = await Promise.all([
+      api.get<PettyCashTransaction[]>('/billing/petty-cash'),
+      api.get<any>('/billing/petty-cash/summary')
+    ])
+    if (listRes.success && listRes.data) {
+      pettyCashList.value = listRes.data
+    }
+    if (sumRes.success && sumRes.data) {
+      pettyCashSummary.value = sumRes.data
+    }
+  } catch (err) {
+    console.error('Failed to load petty cash:', err)
+  } finally {
+    isLoadingPettyCash.value = false
+  }
+}
+
+async function submitPettyCash() {
+  if (pettyCashForm.value.amount <= 0 || !pettyCashForm.value.recipient || !pettyCashForm.value.notes) {
+    uiStore.showToast('Harap lengkapi nominal, penerima, dan keterangan pengeluaran', 'warning')
+    return
+  }
+
+  isSubmittingPettyCash.value = true
+  try {
+    const res = await api.post('/billing/petty-cash', pettyCashForm.value)
+    if (res.success) {
+      uiStore.showToast('Pengeluaran kas kecil berhasil dibukukan', 'success')
+      showPettyCashModal.value = false
+      pettyCashForm.value = {
+        transaction_type: 'EXPENSE',
+        expense_category: 'ATK_PERCETAKAN',
+        amount: 50000,
+        recipient: '',
+        notes: '',
+        receipt_proof: ''
+      }
+      await fetchPettyCash()
+    }
+  } catch (err: any) {
+    uiStore.showToast(err.message || 'Gagal menyimpan pengeluaran kas kecil', 'error')
+  } finally {
+    isSubmittingPettyCash.value = false
+  }
+}
 
 // Shift State
 const activeShift = ref<CashierShift | null>(null)
@@ -682,10 +795,10 @@ onMounted(async () => {
       </BaseButton>
     </div>
 
-    <!-- Navigation Tabs -->
-    <div class="flex items-center border-b border-slate-200 gap-2 bg-white px-4 pt-2 rounded-t-xl">
+    <!-- Navigation Tabs (Fase 1 + Fase 2) -->
+    <div class="flex items-center border-b border-slate-200 gap-2 bg-white px-4 pt-2 rounded-t-xl overflow-x-auto">
       <button
-        class="flex items-center gap-2 px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors"
+        class="flex items-center gap-2 px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0"
         :class="activeTab === 'antrean' ? 'border-sky-600 text-sky-600' : 'border-transparent text-slate-500 hover:text-slate-700'"
         @click="activeTab = 'antrean'"
       >
@@ -695,12 +808,30 @@ onMounted(async () => {
       </button>
 
       <button
-        class="flex items-center gap-2 px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors"
+        class="flex items-center gap-2 px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0"
+        :class="activeTab === 'klaim_asuransi' ? 'border-sky-600 text-sky-600' : 'border-transparent text-slate-500 hover:text-slate-700'"
+        @click="() => { activeTab = 'klaim_asuransi'; fetchClaims() }"
+      >
+        <ShieldCheck class="w-4 h-4" />
+        Piutang & Klaim Asuransi / BPJS
+      </button>
+
+      <button
+        class="flex items-center gap-2 px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0"
+        :class="activeTab === 'kas_kecil' ? 'border-sky-600 text-sky-600' : 'border-transparent text-slate-500 hover:text-slate-700'"
+        @click="() => { activeTab = 'kas_kecil'; fetchPettyCash() }"
+      >
+        <Landmark class="w-4 h-4" />
+        Kas Kecil & Operasional
+      </button>
+
+      <button
+        class="flex items-center gap-2 px-4 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0"
         :class="activeTab === 'riwayat_shift' ? 'border-sky-600 text-sky-600' : 'border-transparent text-slate-500 hover:text-slate-700'"
         @click="() => { activeTab = 'riwayat_shift'; fetchShiftHistory() }"
       >
         <History class="w-4 h-4" />
-        Riwayat & Rekonsiliasi Shift Kasir
+        Riwayat & Rekonsiliasi Shift
       </button>
     </div>
 
@@ -887,6 +1018,239 @@ onMounted(async () => {
       </div>
     </div>
 
+    <!-- TAB 3: PIUTANG & KLAIM ASURANSI SWASTA / BPJS (FASE 2) -->
+    <div v-else-if="activeTab === 'klaim_asuransi'" class="space-y-4">
+      <!-- Metrics Banner -->
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+          <span class="text-[11px] text-slate-500 font-semibold block uppercase">Total Berkas Klaim</span>
+          <span class="text-xl font-bold font-mono text-[#0284C7]">{{ claimsList.length }} berkas</span>
+        </div>
+        <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+          <span class="text-[11px] text-slate-500 font-semibold block uppercase">Total Piutang Diajukan</span>
+          <span class="text-xl font-bold font-mono text-amber-600">
+            Rp {{ claimsList.reduce((acc, c) => acc + c.claim_amount, 0).toLocaleString('id-ID') }}
+          </span>
+        </div>
+        <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+          <span class="text-[11px] text-slate-500 font-semibold block uppercase">Klaim Disetujui</span>
+          <span class="text-xl font-bold font-mono text-blue-600">
+            {{ claimsList.filter(c => c.status === 'APPROVED' || c.status === 'SETTLED').length }} klaim
+          </span>
+        </div>
+        <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+          <span class="text-[11px] text-slate-500 font-semibold block uppercase">Klaim Cair / Lunas</span>
+          <span class="text-xl font-bold font-mono text-emerald-600">
+            Rp {{ claimsList.filter(c => c.status === 'SETTLED').reduce((acc, c) => acc + c.approved_amount, 0).toLocaleString('id-ID') }}
+          </span>
+        </div>
+      </div>
+
+      <!-- Controls & Filter -->
+      <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-2">
+          <ShieldCheck class="w-4 h-4 text-sky-600" />
+          <span class="text-xs font-bold text-slate-800">Daftar Berkas Klaim Penjamin / BPJS</span>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <select
+            v-model="selectedClaimStatus"
+            class="text-xs h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg outline-none"
+            @change="fetchClaims"
+          >
+            <option value="SEMUA">Semua Status Klaim</option>
+            <option value="SUBMITTED">Diajukan (SUBMITTED)</option>
+            <option value="VERIFIED">Diverifikasi (VERIFIED)</option>
+            <option value="APPROVED">Disetujui (APPROVED)</option>
+            <option value="SETTLED">Cair / Lunas (SETTLED)</option>
+          </select>
+
+          <BaseButton variant="secondary" size="xs" @click="fetchClaims">
+            <RefreshCw class="w-3.5 h-3.5 mr-1" />
+            Segarkan
+          </BaseButton>
+        </div>
+      </div>
+
+      <!-- Claims Table -->
+      <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <table class="w-full text-left text-xs text-slate-600">
+          <thead class="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200 uppercase tracking-wider">
+            <tr>
+              <th class="py-2.5 px-3">No. Klaim</th>
+              <th class="py-2.5 px-3">Pasien & No. RM</th>
+              <th class="py-2.5 px-3">Penjamin Asuransi</th>
+              <th class="py-2.5 px-3">No. Polis / SEP</th>
+              <th class="py-2.5 px-3 text-right">Nilai Klaim</th>
+              <th class="py-2.5 px-3 text-right">Disetujui</th>
+              <th class="py-2.5 px-3 text-center">Status</th>
+              <th class="py-2.5 px-3 text-center">Aksi Pelunasan</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            <tr v-if="claimsList.length === 0">
+              <td colspan="8" class="text-center py-8 text-slate-400">
+                Belum ada berkas klaim asuransi / BPJS yang diajukan.
+              </td>
+            </tr>
+            <tr v-for="c in claimsList" :key="c.id" class="hover:bg-slate-50 transition-colors">
+              <td class="py-2.5 px-3 font-mono font-bold text-sky-600">{{ c.claim_number }}</td>
+              <td class="py-2.5 px-3">
+                <span class="font-bold text-slate-800 block">{{ c.patient_name || 'Pasien' }}</span>
+                <span class="font-mono text-[10px] text-slate-500">{{ c.no_rm }}</span>
+              </td>
+              <td class="py-2.5 px-3 font-semibold text-slate-700">{{ c.guarantor_name }}</td>
+              <td class="py-2.5 px-3 font-mono text-[11px]">{{ c.sep_number || c.policy_number }}</td>
+              <td class="py-2.5 px-3 text-right font-mono font-bold text-slate-800">
+                Rp {{ c.claim_amount.toLocaleString('id-ID') }}
+              </td>
+              <td class="py-2.5 px-3 text-right font-mono font-bold text-emerald-700">
+                Rp {{ (c.approved_amount || c.claim_amount).toLocaleString('id-ID') }}
+              </td>
+              <td class="py-2.5 px-3 text-center">
+                <span
+                  :class="[
+                    'px-2 py-0.5 rounded text-[10px] font-bold',
+                    c.status === 'SETTLED' ? 'bg-emerald-100 text-emerald-800' :
+                    c.status === 'APPROVED' ? 'bg-blue-100 text-blue-800' :
+                    c.status === 'VERIFIED' ? 'bg-indigo-100 text-indigo-800' :
+                    'bg-amber-100 text-amber-800'
+                  ]"
+                >
+                  {{ c.status }}
+                </span>
+              </td>
+              <td class="py-2.5 px-3 text-center">
+                <div class="flex items-center justify-center gap-1">
+                  <button
+                    v-if="c.status === 'SUBMITTED'"
+                    type="button"
+                    class="px-2 py-1 rounded bg-indigo-50 text-indigo-600 border border-indigo-200 hover:bg-indigo-100 font-bold text-[10px]"
+                    @click="updateClaimStatus(c.id, 'VERIFIED')"
+                  >
+                    Verifikasi
+                  </button>
+                  <button
+                    v-else-if="c.status === 'VERIFIED'"
+                    type="button"
+                    class="px-2 py-1 rounded bg-blue-50 text-blue-600 border border-blue-200 hover:bg-blue-100 font-bold text-[10px]"
+                    @click="updateClaimStatus(c.id, 'APPROVED', c.claim_amount)"
+                  >
+                    Setujui
+                  </button>
+                  <button
+                    v-else-if="c.status === 'APPROVED'"
+                    type="button"
+                    class="px-2.5 py-1 rounded bg-emerald-600 text-white hover:bg-emerald-700 font-bold text-[10px] shadow-xs"
+                    @click="updateClaimStatus(c.id, 'SETTLED', c.claim_amount)"
+                  >
+                    Cairkan (Settle)
+                  </button>
+                  <span v-else class="text-[11px] font-bold text-emerald-600">Lunas / Cair</span>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- TAB 4: KAS KECIL & OPERASIONAL (FASE 2) -->
+    <div v-else-if="activeTab === 'kas_kecil'" class="space-y-4">
+      <!-- Balance & Metric Cards -->
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div class="bg-gradient-to-br from-emerald-500 to-teal-700 text-white p-4 rounded-xl shadow-md">
+          <span class="text-xs uppercase font-bold text-emerald-100 block">Saldo Kas Kecil Klinik</span>
+          <span class="text-3xl font-black font-mono mt-1 block">
+            Rp {{ pettyCashSummary.current_balance.toLocaleString('id-ID') }}
+          </span>
+          <span class="text-[11px] text-emerald-100 mt-1 block">Floating base operational fund</span>
+        </div>
+
+        <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
+          <div>
+            <span class="text-xs uppercase font-bold text-slate-500 block">Pengeluaran Hari Ini</span>
+            <span class="text-2xl font-black font-mono text-rose-600 mt-1 block">
+              Rp {{ pettyCashSummary.today_expense.toLocaleString('id-ID') }}
+            </span>
+          </div>
+          <div class="p-3 bg-rose-50 rounded-xl text-rose-600">
+            <TrendingDown class="w-6 h-6" />
+          </div>
+        </div>
+
+        <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
+          <div>
+            <span class="text-xs uppercase font-bold text-slate-500 block">Total Pengeluaran Bulan Ini</span>
+            <span class="text-2xl font-black font-mono text-slate-800 mt-1 block">
+              Rp {{ pettyCashSummary.total_expense.toLocaleString('id-ID') }}
+            </span>
+          </div>
+          <div class="p-3 bg-slate-50 rounded-xl text-slate-600">
+            <Landmark class="w-6 h-6" />
+          </div>
+        </div>
+      </div>
+
+      <!-- Header & Action -->
+      <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between flex-wrap gap-2">
+        <div class="flex items-center gap-2">
+          <Landmark class="w-4 h-4 text-sky-600" />
+          <span class="text-xs font-bold text-slate-800">Buku Mutasi Kas Kecil (Petty Cash Operasional)</span>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <BaseButton variant="primary" size="sm" @click="showPettyCashModal = true">
+            <Plus class="w-3.5 h-3.5 mr-1" />
+            Catat Pengeluaran Baru
+          </BaseButton>
+
+          <BaseButton variant="secondary" size="sm" @click="fetchPettyCash">
+            <RefreshCw class="w-3.5 h-3.5 mr-1" />
+            Segarkan
+          </BaseButton>
+        </div>
+      </div>
+
+      <!-- Petty Cash Table -->
+      <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <table class="w-full text-left text-xs text-slate-600">
+          <thead class="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200 uppercase tracking-wider">
+            <tr>
+              <th class="py-2.5 px-3">No. Transaksi</th>
+              <th class="py-2.5 px-3">Tanggal</th>
+              <th class="py-2.5 px-3">Kategori Beban</th>
+              <th class="py-2.5 px-3">Penerima Dana</th>
+              <th class="py-2.5 px-3">Keterangan / Keperluan</th>
+              <th class="py-2.5 px-3 text-right">Nominal</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            <tr v-if="pettyCashList.length === 0">
+              <td colspan="6" class="text-center py-8 text-slate-400">
+                Belum ada transaksi pengeluaran kas kecil yang dicatat.
+              </td>
+            </tr>
+            <tr v-for="p in pettyCashList" :key="p.id" class="hover:bg-slate-50 transition-colors">
+              <td class="py-2.5 px-3 font-mono font-bold text-sky-600">{{ p.transaction_number }}</td>
+              <td class="py-2.5 px-3 text-slate-700">{{ p.transaction_date }}</td>
+              <td class="py-2.5 px-3">
+                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                  {{ p.expense_category }}
+                </span>
+              </td>
+              <td class="py-2.5 px-3 font-bold text-slate-800">{{ p.recipient }}</td>
+              <td class="py-2.5 px-3 text-slate-600 max-w-xs truncate">{{ p.notes }}</td>
+              <td class="py-2.5 px-3 text-right font-mono font-bold text-rose-600">
+                - Rp {{ p.amount.toLocaleString('id-ID') }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
     <!-- TAB 2: RIWAYAT SHIFT KASIR -->
     <div v-else-if="activeTab === 'riwayat_shift'" class="space-y-3">
       <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
@@ -974,6 +1338,239 @@ onMounted(async () => {
             </tbody>
           </table>
         </div>
+      </div>
+    </div>
+
+    <!-- TAB 3: PIUTANG & KLAIM ASURANSI SWASTA / BPJS (FASE 2) -->
+    <div v-else-if="activeTab === 'klaim_asuransi'" class="space-y-4">
+      <!-- Metrics Banner -->
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+          <span class="text-[11px] text-slate-500 font-semibold block uppercase">Total Berkas Klaim</span>
+          <span class="text-xl font-bold font-mono text-[#0284C7]">{{ claimsList.length }} berkas</span>
+        </div>
+        <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+          <span class="text-[11px] text-slate-500 font-semibold block uppercase">Total Piutang Diajukan</span>
+          <span class="text-xl font-bold font-mono text-amber-600">
+            Rp {{ claimsList.reduce((acc, c) => acc + c.claim_amount, 0).toLocaleString('id-ID') }}
+          </span>
+        </div>
+        <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+          <span class="text-[11px] text-slate-500 font-semibold block uppercase">Klaim Disetujui</span>
+          <span class="text-xl font-bold font-mono text-blue-600">
+            {{ claimsList.filter(c => c.status === 'APPROVED' || c.status === 'SETTLED').length }} klaim
+          </span>
+        </div>
+        <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm">
+          <span class="text-[11px] text-slate-500 font-semibold block uppercase">Klaim Cair / Lunas</span>
+          <span class="text-xl font-bold font-mono text-emerald-600">
+            Rp {{ claimsList.filter(c => c.status === 'SETTLED').reduce((acc, c) => acc + c.approved_amount, 0).toLocaleString('id-ID') }}
+          </span>
+        </div>
+      </div>
+
+      <!-- Controls & Filter -->
+      <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-2">
+          <ShieldCheck class="w-4 h-4 text-sky-600" />
+          <span class="text-xs font-bold text-slate-800">Daftar Berkas Klaim Penjamin / BPJS</span>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <select
+            v-model="selectedClaimStatus"
+            class="text-xs h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg outline-none"
+            @change="fetchClaims"
+          >
+            <option value="SEMUA">Semua Status Klaim</option>
+            <option value="SUBMITTED">Diajukan (SUBMITTED)</option>
+            <option value="VERIFIED">Diverifikasi (VERIFIED)</option>
+            <option value="APPROVED">Disetujui (APPROVED)</option>
+            <option value="SETTLED">Cair / Lunas (SETTLED)</option>
+          </select>
+
+          <BaseButton variant="secondary" size="xs" @click="fetchClaims">
+            <RefreshCw class="w-3.5 h-3.5 mr-1" />
+            Segarkan
+          </BaseButton>
+        </div>
+      </div>
+
+      <!-- Claims Table -->
+      <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <table class="w-full text-left text-xs text-slate-600">
+          <thead class="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200 uppercase tracking-wider">
+            <tr>
+              <th class="py-2.5 px-3">No. Klaim</th>
+              <th class="py-2.5 px-3">Pasien & No. RM</th>
+              <th class="py-2.5 px-3">Penjamin Asuransi</th>
+              <th class="py-2.5 px-3">No. Polis / SEP</th>
+              <th class="py-2.5 px-3 text-right">Nilai Klaim</th>
+              <th class="py-2.5 px-3 text-right">Disetujui</th>
+              <th class="py-2.5 px-3 text-center">Status</th>
+              <th class="py-2.5 px-3 text-center">Aksi Pelunasan</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            <tr v-if="claimsList.length === 0">
+              <td colspan="8" class="text-center py-8 text-slate-400">
+                Belum ada berkas klaim asuransi / BPJS yang diajukan.
+              </td>
+            </tr>
+            <tr v-for="c in claimsList" :key="c.id" class="hover:bg-slate-50 transition-colors">
+              <td class="py-2.5 px-3 font-mono font-bold text-sky-600">{{ c.claim_number }}</td>
+              <td class="py-2.5 px-3">
+                <span class="font-bold text-slate-800 block">{{ c.patient_name || 'Pasien' }}</span>
+                <span class="font-mono text-[10px] text-slate-500">{{ c.no_rm }}</span>
+              </td>
+              <td class="py-2.5 px-3 font-semibold text-slate-700">{{ c.guarantor_name }}</td>
+              <td class="py-2.5 px-3 font-mono text-[11px]">{{ c.sep_number || c.policy_number }}</td>
+              <td class="py-2.5 px-3 text-right font-mono font-bold text-slate-800">
+                Rp {{ c.claim_amount.toLocaleString('id-ID') }}
+              </td>
+              <td class="py-2.5 px-3 text-right font-mono font-bold text-emerald-700">
+                Rp {{ (c.approved_amount || c.claim_amount).toLocaleString('id-ID') }}
+              </td>
+              <td class="py-2.5 px-3 text-center">
+                <span
+                  :class="[
+                    'px-2 py-0.5 rounded text-[10px] font-bold',
+                    c.status === 'SETTLED' ? 'bg-emerald-100 text-emerald-800' :
+                    c.status === 'APPROVED' ? 'bg-blue-100 text-blue-800' :
+                    c.status === 'VERIFIED' ? 'bg-indigo-100 text-indigo-800' :
+                    'bg-amber-100 text-amber-800'
+                  ]"
+                >
+                  {{ c.status }}
+                </span>
+              </td>
+              <td class="py-2.5 px-3 text-center">
+                <div class="flex items-center justify-center gap-1">
+                  <button
+                    v-if="c.status === 'SUBMITTED'"
+                    type="button"
+                    class="px-2 py-1 rounded bg-indigo-50 text-indigo-600 border border-indigo-200 hover:bg-indigo-100 font-bold text-[10px]"
+                    @click="updateClaimStatus(c.id, 'VERIFIED')"
+                  >
+                    Verifikasi
+                  </button>
+                  <button
+                    v-else-if="c.status === 'VERIFIED'"
+                    type="button"
+                    class="px-2 py-1 rounded bg-blue-50 text-blue-600 border border-blue-200 hover:bg-blue-100 font-bold text-[10px]"
+                    @click="updateClaimStatus(c.id, 'APPROVED', c.claim_amount)"
+                  >
+                    Setujui
+                  </button>
+                  <button
+                    v-else-if="c.status === 'APPROVED'"
+                    type="button"
+                    class="px-2.5 py-1 rounded bg-emerald-600 text-white hover:bg-emerald-700 font-bold text-[10px] shadow-xs"
+                    @click="updateClaimStatus(c.id, 'SETTLED', c.claim_amount)"
+                  >
+                    Cairkan (Settle)
+                  </button>
+                  <span v-else class="text-[11px] font-bold text-emerald-600">Lunas / Cair</span>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- TAB 4: KAS KECIL & OPERASIONAL (FASE 2) -->
+    <div v-else-if="activeTab === 'kas_kecil'" class="space-y-4">
+      <!-- Balance & Metric Cards -->
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div class="bg-gradient-to-br from-emerald-500 to-teal-700 text-white p-4 rounded-xl shadow-md">
+          <span class="text-xs uppercase font-bold text-emerald-100 block">Saldo Kas Kecil Klinik</span>
+          <span class="text-3xl font-black font-mono mt-1 block">
+            Rp {{ pettyCashSummary.current_balance.toLocaleString('id-ID') }}
+          </span>
+          <span class="text-[11px] text-emerald-100 mt-1 block">Floating base operational fund</span>
+        </div>
+
+        <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
+          <div>
+            <span class="text-xs uppercase font-bold text-slate-500 block">Pengeluaran Hari Ini</span>
+            <span class="text-2xl font-black font-mono text-rose-600 mt-1 block">
+              Rp {{ pettyCashSummary.today_expense.toLocaleString('id-ID') }}
+            </span>
+          </div>
+          <div class="p-3 bg-rose-50 rounded-xl text-rose-600">
+            <TrendingDown class="w-6 h-6" />
+          </div>
+        </div>
+
+        <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
+          <div>
+            <span class="text-xs uppercase font-bold text-slate-500 block">Total Pengeluaran Bulan Ini</span>
+            <span class="text-2xl font-black font-mono text-slate-800 mt-1 block">
+              Rp {{ pettyCashSummary.total_expense.toLocaleString('id-ID') }}
+            </span>
+          </div>
+          <div class="p-3 bg-slate-50 rounded-xl text-slate-600">
+            <Landmark class="w-6 h-6" />
+          </div>
+        </div>
+      </div>
+
+      <!-- Header & Action -->
+      <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between flex-wrap gap-2">
+        <div class="flex items-center gap-2">
+          <Landmark class="w-4 h-4 text-sky-600" />
+          <span class="text-xs font-bold text-slate-800">Buku Mutasi Kas Kecil (Petty Cash Operasional)</span>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <BaseButton variant="primary" size="sm" @click="showPettyCashModal = true">
+            <Plus class="w-3.5 h-3.5 mr-1" />
+            Catat Pengeluaran Baru
+          </BaseButton>
+
+          <BaseButton variant="secondary" size="sm" @click="fetchPettyCash">
+            <RefreshCw class="w-3.5 h-3.5 mr-1" />
+            Segarkan
+          </BaseButton>
+        </div>
+      </div>
+
+      <!-- Petty Cash Table -->
+      <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <table class="w-full text-left text-xs text-slate-600">
+          <thead class="bg-slate-50 text-slate-700 font-semibold border-b border-slate-200 uppercase tracking-wider">
+            <tr>
+              <th class="py-2.5 px-3">No. Transaksi</th>
+              <th class="py-2.5 px-3">Tanggal</th>
+              <th class="py-2.5 px-3">Kategori Beban</th>
+              <th class="py-2.5 px-3">Penerima Dana</th>
+              <th class="py-2.5 px-3">Keterangan / Keperluan</th>
+              <th class="py-2.5 px-3 text-right">Nominal</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            <tr v-if="pettyCashList.length === 0">
+              <td colspan="6" class="text-center py-8 text-slate-400">
+                Belum ada transaksi pengeluaran kas kecil yang dicatat.
+              </td>
+            </tr>
+            <tr v-for="p in pettyCashList" :key="p.id" class="hover:bg-slate-50 transition-colors">
+              <td class="py-2.5 px-3 font-mono font-bold text-sky-600">{{ p.transaction_number }}</td>
+              <td class="py-2.5 px-3 text-slate-700">{{ p.transaction_date }}</td>
+              <td class="py-2.5 px-3">
+                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-200">
+                  {{ p.expense_category }}
+                </span>
+              </td>
+              <td class="py-2.5 px-3 font-bold text-slate-800">{{ p.recipient }}</td>
+              <td class="py-2.5 px-3 text-slate-600 max-w-xs truncate">{{ p.notes }}</td>
+              <td class="py-2.5 px-3 text-right font-mono font-bold text-rose-600">
+                - Rp {{ p.amount.toLocaleString('id-ID') }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </div>
 
@@ -1552,6 +2149,69 @@ onMounted(async () => {
           </div>
         </div>
       </div>
+    </BaseModal>
+
+    <!-- MODAL FASE 2: CATAT PENGELUARAN KAS KECIL -->
+    <BaseModal
+      :is-open="showPettyCashModal"
+      title="Catat Pengeluaran Kas Kecil (Petty Cash)"
+      max-width="md"
+      @close="showPettyCashModal = false"
+    >
+      <form @submit.prevent="submitPettyCash" class="space-y-4">
+        <div>
+          <label class="text-xs font-semibold text-slate-700 block mb-1">Kategori Pengeluaran</label>
+          <BaseSelect
+            v-model="pettyCashForm.expense_category"
+            :options="[
+              { value: 'ATK_PERCETAKAN', label: 'ATK & Percetakan (Kertas, Tinta)' },
+              { value: 'LISTRIK_AIR', label: 'Beban Listrik, Air & Utilitas' },
+              { value: 'KEBERSIHAN_SANITASI', label: 'Kebersihan, Sabun & Disinfektan' },
+              { value: 'KONSUMSI_LEMBUR', label: 'Konsumsi Rapat & Lembur Pegawai' },
+              { value: 'MAINTENANCE_ALAT', label: 'Perawatan Gedung & AC' },
+              { value: 'INTERNET_SOFTWARE', label: 'Langganan Internet & SaaS' },
+              { value: 'LAIN_LAIN', label: 'Operasional Lain-lain' }
+            ]"
+          />
+        </div>
+
+        <div>
+          <label class="text-xs font-semibold text-slate-700 block mb-1">Nominal Pengeluaran (Rp)</label>
+          <input
+            v-model.number="pettyCashForm.amount"
+            type="number"
+            min="1000"
+            step="1000"
+            required
+            class="w-full text-xs font-mono font-bold h-9 px-3 border border-slate-300 rounded-lg outline-none focus:border-[#0284C7]"
+          />
+        </div>
+
+        <div>
+          <label class="text-xs font-semibold text-slate-700 block mb-1">Penerima Dana / Vendor / Toko</label>
+          <BaseInput v-model="pettyCashForm.recipient" placeholder="Contoh: Toko Berkah ATK, Minimarket Sentosa" required />
+        </div>
+
+        <div>
+          <label class="text-xs font-semibold text-slate-700 block mb-1">Keterangan / Keperluan Rinci</label>
+          <textarea
+            v-model="pettyCashForm.notes"
+            rows="2"
+            placeholder="Keperluan pembelian atau perbaikan operasional..."
+            required
+            class="w-full text-xs p-2.5 border border-slate-300 rounded-lg outline-none focus:border-[#0284C7]"
+          ></textarea>
+        </div>
+
+        <div class="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+          <BaseButton variant="secondary" size="sm" @click="showPettyCashModal = false">
+            Batal
+          </BaseButton>
+          <BaseButton variant="primary" size="sm" type="submit" :loading="isSubmittingPettyCash">
+            Simpan Pengeluaran
+          </BaseButton>
+        </div>
+      </form>
     </BaseModal>
   </div>
 </template>

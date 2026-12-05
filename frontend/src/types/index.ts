@@ -513,3 +513,164 @@ export interface MasterSpesialis {
   created_at?: string
   updated_at?: string
 }
+
+
+// ==========================================
+// FASE 2: ROADMAP TYPES & INTERFACES
+// ==========================================
+
+export interface Odontogram {
+  id?: string
+  visit_id: string
+  patient_id: string
+  doctor_id: string
+  tooth_number: string
+  condition: 'SOU' | 'CAR' | 'AMF' | 'GIF' | 'MIS' | 'EXT' | 'IMP' | 'CRN'
+  surface?: string
+  notes?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface ChildGrowthRecord {
+  id?: string
+  visit_id: string
+  patient_id: string
+  age_months: number
+  gender: string
+  weight_kg: number
+  height_cm: number
+  head_circ_cm?: number
+  zscore_wfa?: number
+  zscore_hfa?: number
+  zscore_wfh?: number
+  zscore_bfa?: number
+  nutrition_status: string
+  stunting_status: string
+  recorded_by?: string
+  created_at?: string
+}
+
+export interface PrescriptionTemplateItem {
+  id?: string
+  template_id?: string
+  item_id: number
+  item_name: string
+  jumlah: number
+  signa: string
+  aturan_pakai: string
+}
+
+export interface PrescriptionTemplate {
+  id: string
+  name: string
+  category: string
+  description?: string
+  doctor_id?: string
+  is_global: boolean
+  created_at: string
+  items: PrescriptionTemplateItem[]
+}
+
+export interface DoctorFeeRule {
+  id: number
+  role_target: string
+  service_type: string
+  fee_percent: number
+  created_at: string
+}
+
+export interface DoctorFeeRecord {
+  id: string
+  invoice_id: string
+  visit_id: string
+  practitioner_id: string
+  practitioner_name: string
+  practitioner_role: string
+  service_name: string
+  service_amount: number
+  fee_percent: number
+  fee_amount: number
+  status: 'PENDING' | 'PAID'
+  disbursed_at?: string
+  created_at: string
+}
+
+export interface InsuranceClaim {
+  id: string
+  claim_number: string
+  invoice_id: string
+  visit_id: string
+  patient_id: string
+  patient_name?: string
+  no_rm?: string
+  guarantor_id: number
+  guarantor_name: string
+  policy_number: string
+  sep_number?: string
+  claim_amount: number
+  approved_amount: number
+  status: 'DRAFT' | 'SUBMITTED' | 'VERIFIED' | 'APPROVED' | 'REJECTED' | 'SETTLED'
+  submission_date: string
+  settlement_date?: string
+  notes?: string
+  created_by?: string
+  created_at: string
+}
+
+export interface PettyCashTransaction {
+  id: string
+  transaction_number: string
+  transaction_date: string
+  transaction_type: 'EXPENSE' | 'TOPUP'
+  expense_category: string
+  amount: number
+  recipient: string
+  notes: string
+  receipt_proof?: string
+  created_by?: string
+  created_at: string
+}
+
+export interface PatientSurvey {
+  id?: string
+  visit_id?: string
+  patient_id?: string
+  rating_pendaftaran: number
+  rating_dokter: number
+  rating_farmasi: number
+  rating_fasilitas: number
+  overall_score?: number
+  feedback?: string
+  complaint_category?: string
+  is_anonymous: boolean
+  created_at?: string
+}
+
+export interface IKMSummary {
+  ikm_score: number
+  mutu_pelayanan: string
+  total_responden: number
+  avg_pendaftaran: number
+  avg_dokter: number
+  avg_farmasi: number
+  avg_fasilitas: number
+  avg_overall: number
+  recent_feedbacks: PatientSurvey[]
+}
+
+export interface KioskCheckinRequest {
+  query: string
+  poli_id: number
+  doctor_id: string
+  guarantor: string
+}
+
+export interface KioskCheckinResponse {
+  patient: Patient
+  visit: Visit
+  queue_code: string
+  poli_name: string
+  doctor_name: string
+  estimated_time: string
+}
