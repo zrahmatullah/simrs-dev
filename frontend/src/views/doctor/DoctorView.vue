@@ -13,16 +13,19 @@ import BaseDatePicker from '@/components/common/BaseDatePicker.vue'
 import BaseModal from '@/components/common/BaseModal.vue'
 import StatusBadge from '@/components/common/StatusBadge.vue'
 import SignaturePad from '@/components/common/SignaturePad.vue'
+import OdontogramChart from '@/components/clinical/OdontogramChart.vue'
+import ChildGrowthChart from '@/components/clinical/ChildGrowthChart.vue'
 import {
   Volume2, Stethoscope, ArrowLeft, CheckCircle2, Clock, FileText,
   Activity, AlertCircle, Plus, Trash2, Printer, Search, RefreshCw,
   ChevronDown, ChevronUp, Pill, ClipboardList, Send, Eye, FileCheck,
-  Building, Share2, Receipt, Calendar, User, ShieldAlert, ShieldCheck
+  Building, Share2, Receipt, Calendar, User, ShieldAlert, ShieldCheck,
+  Smile, TrendingUp, AlertTriangle, Sparkles, ExternalLink
 } from 'lucide-vue-next'
 import type {
   Visit, VitalSign, MedicalRecord, Prescription, AncillaryOrder,
   InventoryItem, MasterICD10, MasterICD9, MasterProcedure, VisitProcedure,
-  FaskesRujukan, MasterSpesialis, PoliUnit
+  FaskesRujukan, MasterSpesialis, PoliUnit, PrescriptionTemplate
 } from '@/types'
 
 const uiStore = useUiStore()
@@ -141,8 +144,14 @@ function callPatient(v: Visit) {
 // 2. ENTER EMR CLINICAL COCKPIT
 // ----------------------------------------------------
 const currentVisit = ref<Visit | null>(null)
-type EMRTab = 'vital' | 'cppt' | 'diagnosa' | 'tindakan' | 'rujuk' | 'penunjang' | 'resep' | 'surat' | 'consent' | 'resume'
+type EMRTab = 'vital' | 'cppt' | 'diagnosa' | 'tindakan' | 'odontogram' | 'growth' | 'rujuk' | 'penunjang' | 'resep' | 'surat' | 'consent' | 'resume'
 const activeTab = ref<EMRTab>('cppt')
+
+// FASE 2: CDSS & Prescription Templates State
+const prescriptionTemplates = ref<PrescriptionTemplate[]>([])
+const selectedTemplateId = ref('')
+const isCdssModalOpen = ref(false)
+const cdssAlertData = ref<{ type: 'allergy' | 'interaction' | 'dosage', title: string, message: string, item: any, qty: number } | null>(null)
 
 // Clinical Data for Current Visit
 const activeVitals = ref<VitalSign | null>(null)
@@ -267,9 +276,9 @@ const procedureNotes = ref('')
 
 // Tab 5: Surat Rujukan Eksternal Form
 const rujukForm = ref({
-  rs_tujuan: 'RSUP Dr. Sardjito Yogyakarta',
+  rs_tujuan: 'RSUP Dr. Sardjito',
   poli_tujuan: 'Poli Spesialis Anak / Tumbuh Kembang',
-  dokter_tujuan: 'dr. Spesialis Konsultan',
+  dokter_tujuan: 'dr. Bambang Soepardi, Sp.A(K)',
   alasan_rujuk: 'Memerlukan penanganan dan evaluasi lanjutan subspesialistik',
   ringkasan_anamnesa: '',
   terapi_sementara: ''
@@ -422,9 +431,27 @@ function printConsentDoc() {
 }
 
 // Modals
+const isPreviewRujukanModalOpen = ref(false)
 const isPreviewLetterModalOpen = ref(false)
 const isPreviewResumeModalOpen = ref(false)
 const isBillingBreakdownOpen = ref(false)
+
+function autoFillRujukanClinicalSummary() {
+  const parts: string[] = []
+  if (soapForm.value.subjektif) parts.push(`Keluhan / Anamnesis: ${soapForm.value.subjektif}`)
+  if (soapForm.value.objektif) parts.push(`Pemeriksaan Fisik: ${soapForm.value.objektif}`)
+  if (activeVitals.value) {
+    parts.push(`TTV: TD ${activeVitals.value.td_sistole || 120}/${activeVitals.value.td_diastole || 80} mmHg, Nadi ${activeVitals.value.hr || 80}x/mnt, Suhu ${activeVitals.value.temp || 36.5}°C, SpO2 ${activeVitals.value.spo2 || 98}%`)
+  }
+  rujukForm.value.ringkasan_anamnesa = parts.join('\n')
+
+  if (prescriptionItems.value.length > 0) {
+    rujukForm.value.terapi_sementara = prescriptionItems.value.map(p => `${p.item_name} (${p.signa})`).join(', ')
+  } else {
+    rujukForm.value.terapi_sementara = 'Terapi simptomatis rawat jalan'
+  }
+  uiStore.showToast('Ringkasan klinis & terapi berhasil disinkronisasi dari SOAP & resep', 'success')
+}
 
 // ----------------------------------------------------
 // REAL-TIME TOTAL BILLING CALCULATION
@@ -735,6 +762,121 @@ async function addAncillaryOrder() {
   }
 }
 
+// FASE 2: Prescription Templates & CDSS
+async function fetchPrescriptionTemplates() {
+  try {
+    const res = await api.get<PrescriptionTemplate[]>('/pharmacy/prescription-templates')
+    if (res.success && res.data) {
+      prescriptionTemplates.value = res.data
+    }
+  } catch (err) {
+    console.warn('Failed to load prescription templates', err)
+  }
+}
+
+function handleApplyTemplate() {
+  if (!selectedTemplateId.value) return
+  const tpl = prescriptionTemplates.value.find(t => t.id === selectedTemplateId.value)
+  if (!tpl || !tpl.items) return
+  tpl.items.forEach(it => {
+    const master = masterMedicines.value.find(m => m.id === it.item_id)
+    const price = master ? master.sell_price : 15000
+    prescriptionItems.value.push({
+      item_id: it.item_id,
+      item_name: it.item_name,
+      signa: it.signa,
+      aturan_pakai: it.aturan_pakai,
+      jumlah: it.jumlah,
+      harga_satuan: price,
+      subtotal: price * it.jumlah,
+      is_racikan: false
+    })
+  })
+  uiStore.showToast(`Paket "${tpl.name}" (${tpl.items.length} obat) berhasil diterapkan`, 'success')
+  selectedTemplateId.value = ''
+}
+
+function checkCdss(item: InventoryItem, qty: number): boolean {
+  // 1. Allergy check
+  const patientAllergy = currentVisit.value?.allergy_alert || ''
+  if (patientAllergy && patientAllergy !== 'Tidak ada riwayat alergi yang dilaporkan') {
+    const medNameLower = (item.item_name + ' ' + (item.generic_name || '')).toLowerCase()
+    const allergyKeywords = patientAllergy.toLowerCase().split(/[,; ]+/).filter(w => w.length > 3)
+    for (const kw of allergyKeywords) {
+      if (medNameLower.includes(kw)) {
+        cdssAlertData.value = {
+          type: 'allergy',
+          title: 'PERINGATAN ALERGI OBAT (CDSS HIGH ALERT)',
+          message: `Pasien memiliki riwayat alergi "${patientAllergy}". Obat "${item.item_name}" berpotensi memicu reaksi anafilaktik / hipersensitivitas mayor!`,
+          item,
+          qty
+        }
+        isCdssModalOpen.value = true
+        return false
+      }
+    }
+  }
+
+  // 2. Multi-NSAID check
+  const nsaids = ['ibuprofen', 'mefenamat', 'meloxicam', 'ketorolac', 'diklofenak', 'aspirin', 'piroxicam']
+  const isAddingNsaid = nsaids.some(n => item.item_name.toLowerCase().includes(n))
+  if (isAddingNsaid) {
+    const hasExistingNsaid = prescriptionItems.value.some(p => nsaids.some(n => p.item_name.toLowerCase().includes(n)))
+    if (hasExistingNsaid) {
+      cdssAlertData.value = {
+        type: 'interaction',
+        title: 'PERINGATAN INTERAKSI KONTRAINDIKASI (CDSS)',
+        message: `Kombinasi obat NSAID ganda terdeteksi ("${item.item_name}" dengan obat NSAID yang sudah ada di resep). Meningkatkan risiko ulkus gaster dan pendarahan lambung!`,
+        item,
+        qty
+      }
+      isCdssModalOpen.value = true
+      return false
+    }
+  }
+
+  // 3. Pediatric dosage check (if child)
+  const isChild = (currentVisit.value as any)?.patient_age && (currentVisit.value as any).patient_age < 12
+  if (isChild && item.item_name.toLowerCase().includes('500mg') && !item.item_name.toLowerCase().includes('sirup')) {
+    cdssAlertData.value = {
+      type: 'dosage',
+      title: 'PERINGATAN DOSIS PEDIATRI (CDSS)',
+      message: `Pasien berusia di bawah 12 tahun (${(currentVisit.value as any)?.patient_age} tahun), namun Anda memilih sediaan tablet dewasa ("${item.item_name}"). Pastikan dosis disesuaikan dengan berat badan anak (puyer/sirup).`,
+      item,
+      qty
+    }
+    isCdssModalOpen.value = true
+    return false
+  }
+
+  return true
+}
+
+function proceedAddMedicineWithOverride() {
+  if (!cdssAlertData.value) return
+  const item = cdssAlertData.value.item
+  const qty = cdssAlertData.value.qty
+  const subtotal = item.sell_price * qty
+
+  prescriptionItems.value.push({
+    item_id: item.id,
+    item_name: item.item_name,
+    signa: recipeSigna.value || '3x1',
+    aturan_pakai: recipeAturan.value || 'Sesudah Makan',
+    jumlah: qty,
+    harga_satuan: item.sell_price,
+    subtotal: subtotal,
+    is_racikan: isRacikan.value,
+    racikan_nama: isRacikan.value ? racikanNama.value : undefined
+  })
+
+  isCdssModalOpen.value = false
+  cdssAlertData.value = null
+  selectedMedicineID.value = ''
+  recipeQty.value = 1
+  uiStore.showToast('Obat ditambahkan dengan persetujuan klinis dokter (override)', 'warning')
+}
+
 // Tab 7: Prescription Add & Submit
 function addPrescriptionItem() {
   if (!selectedMedicineID.value) {
@@ -745,6 +887,8 @@ function addPrescriptionItem() {
   if (!item) return
 
   const qty = Number(recipeQty.value) || 1
+  if (!checkCdss(item, qty)) return
+
   const subtotal = item.sell_price * qty
 
   prescriptionItems.value.push({
@@ -844,6 +988,7 @@ function triggerPrint() {
 // ----------------------------------------------------
 onMounted(async () => {
   await fetchQueue()
+  await fetchPrescriptionTemplates()
 
   // Load Master Procedures
   try {
@@ -1178,7 +1323,7 @@ onMounted(async () => {
           </div>
         </div>
 
-        <!-- 9 Operational EMR Tabs Navigation -->
+        <!-- 12 Operational EMR Tabs Navigation (Fase 1 & Fase 2) -->
         <div class="flex items-center gap-1 overflow-x-auto border-t border-[#F1F5F9] pt-2 scrollbar-none">
           <button
             v-for="t in [
@@ -1186,9 +1331,11 @@ onMounted(async () => {
               { id: 'cppt', label: 'CPPT', icon: FileText },
               { id: 'diagnosa', label: 'DIAGNOSA', icon: AlertCircle },
               { id: 'tindakan', label: 'TINDAKAN', icon: Stethoscope },
+              { id: 'odontogram', label: 'ODONTOGRAM GIGI', icon: Smile },
+              { id: 'growth', label: 'KURVA WHO (ANAK)', icon: TrendingUp },
               { id: 'rujuk', label: 'RUJUK', icon: Share2 },
               { id: 'penunjang', label: 'RUJUK PENUNJANG', icon: Building },
-              { id: 'resep', label: 'RESEP', icon: Pill },
+              { id: 'resep', label: 'e-RESEP & CDSS', icon: Pill },
               { id: 'surat', label: 'SURAT', icon: FileCheck },
               { id: 'consent', label: 'INFORMED CONSENT', icon: ShieldCheck },
               { id: 'resume', label: 'RESUME MEDIS', icon: ClipboardList }
@@ -1649,15 +1796,23 @@ onMounted(async () => {
             <h2 class="text-[15px] font-bold text-[#0F172A]">Surat Rujukan Eksternal</h2>
             <p class="text-[12px] text-[#64748B]">Penerbitan surat rujukan ke Rumah Sakit Umum Pusat atau Dokter Spesialis lain.</p>
           </div>
-          <BaseButton variant="primary" size="sm" @click="isPreviewLetterModalOpen = true">
-            <Eye class="w-3.5 h-3.5 mr-1" />
+          <BaseButton variant="primary" size="sm" @click="isPreviewRujukanModalOpen = true">
+            <template #icon>
+              <Eye class="w-3.5 h-3.5 mr-1" />
+            </template>
             Preview & Cetak Rujukan
           </BaseButton>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
-            <label class="text-[12px] font-semibold text-[#334155] block mb-1">Rumah Sakit / Faskes Tujuan *</label>
+            <div class="flex items-center justify-between mb-1">
+              <label class="text-[12px] font-semibold text-[#334155]">Rumah Sakit / Faskes Tujuan *</label>
+              <router-link to="/admin/master" target="_blank" class="text-[11px] text-[#0284C7] hover:underline flex items-center gap-0.5">
+                <ExternalLink class="w-3 h-3" />
+                Master Faskes
+              </router-link>
+            </div>
             <BaseSelect
               v-model="rujukForm.rs_tujuan"
               :options="faskesOptions"
@@ -1667,7 +1822,13 @@ onMounted(async () => {
           </div>
 
           <div>
-            <label class="text-[12px] font-semibold text-[#334155] block mb-1">Poli / Spesialisasi Rujukan *</label>
+            <div class="flex items-center justify-between mb-1">
+              <label class="text-[12px] font-semibold text-[#334155]">Poli / Spesialisasi Rujukan *</label>
+              <router-link to="/admin/master" target="_blank" class="text-[11px] text-[#0284C7] hover:underline flex items-center gap-0.5">
+                <ExternalLink class="w-3 h-3" />
+                Master Poli
+              </router-link>
+            </div>
             <BaseSelect
               v-model="rujukForm.poli_tujuan"
               :options="poliRujukanOptions"
@@ -1677,7 +1838,13 @@ onMounted(async () => {
           </div>
 
           <div>
-            <label class="text-[12px] font-semibold text-[#334155] block mb-1">Dokter Spesialis Tujuan</label>
+            <div class="flex items-center justify-between mb-1">
+              <label class="text-[12px] font-semibold text-[#334155]">Dokter Spesialis Tujuan</label>
+              <router-link to="/admin/master" target="_blank" class="text-[11px] text-[#0284C7] hover:underline flex items-center gap-0.5">
+                <ExternalLink class="w-3 h-3" />
+                Master Spesialis
+              </router-link>
+            </div>
             <BaseSelect
               v-model="rujukForm.dokter_tujuan"
               :options="spesialisOptions"
@@ -1688,19 +1855,39 @@ onMounted(async () => {
           </div>
 
           <div>
-            <label class="text-[12px] font-semibold text-[#334155] block mb-1">Alasan / Indikasi Rujukan</label>
+            <label class="text-[12px] font-semibold text-[#334155] block mb-1">Alasan / Indikasi Rujukan *</label>
             <BaseInput v-model="rujukForm.alasan_rujuk" placeholder="Alasan rujukan pasien..." />
           </div>
         </div>
 
-        <div>
-          <label class="text-[12px] font-semibold text-[#334155] block mb-1">Ringkasan Klinis & Terapi Sementara</label>
-          <textarea
-            v-model="rujukForm.ringkasan_anamnesa"
-            rows="3"
-            class="w-full text-[13px] border border-[#CBD5E1] rounded-[6px] p-2.5 outline-none focus:border-[#0284C7]"
-            placeholder="Ringkasan temuan pemeriksaan fisik dan terapi sementara yang telah diberikan di klinik..."
-          ></textarea>
+        <div class="space-y-3">
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <label class="text-[12px] font-semibold text-[#334155]">Ringkasan Klinis & Pemeriksaan Fisik</label>
+              <button
+                type="button"
+                class="text-[11px] text-[#0284C7] hover:underline flex items-center gap-1 font-medium"
+                @click="autoFillRujukanClinicalSummary"
+              >
+                <Sparkles class="w-3 h-3 text-[#0284C7]" />
+                Tarik Otomatis dari SOAP & Resep
+              </button>
+            </div>
+            <textarea
+              v-model="rujukForm.ringkasan_anamnesa"
+              rows="3"
+              class="w-full text-[13px] border border-[#CBD5E1] rounded-[6px] p-2.5 outline-none focus:border-[#0284C7]"
+              placeholder="Ringkasan temuan anamnesis dan pemeriksaan fisik..."
+            ></textarea>
+          </div>
+
+          <div>
+            <label class="text-[12px] font-semibold text-[#334155] block mb-1">Terapi Sementara yang Telah Diberikan</label>
+            <BaseInput
+              v-model="rujukForm.terapi_sementara"
+              placeholder="Obat/tindakan sementara yang sudah diberikan di klinik..."
+            />
+          </div>
         </div>
       </div>
 
@@ -1827,6 +2014,40 @@ onMounted(async () => {
             <Send class="w-3.5 h-3.5 mr-1" />
             Kirim e-Resep ke Farmasi
           </BaseButton>
+        </div>
+
+        <!-- FASE 2: TEMPLATE PAKET RESEP DOKTER SELECTOR -->
+        <div class="p-3 bg-gradient-to-r from-sky-50 to-indigo-50 border border-sky-200 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="flex items-center gap-2">
+            <div class="p-2 rounded-lg bg-[#0284C7] text-white">
+              <Sparkles class="w-4 h-4" />
+            </div>
+            <div>
+              <span class="text-xs font-bold text-slate-800 block">Template Paket Resep 1-Klik (Fase 2)</span>
+              <span class="text-[11px] text-slate-500">Pilih paket kombinasi obat standar klinik untuk mempercepat peresepan</span>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <select
+              v-model="selectedTemplateId"
+              class="h-9 px-3 text-xs bg-white border border-slate-300 rounded-md outline-none focus:border-[#0284C7]"
+            >
+              <option value="">-- Pilih Paket Resep Umum --</option>
+              <option v-for="tpl in prescriptionTemplates" :key="tpl.id" :value="tpl.id">
+                {{ tpl.name }} ({{ tpl.items?.length || 0 }} item)
+              </option>
+            </select>
+
+            <BaseButton
+              variant="primary"
+              size="sm"
+              :disabled="!selectedTemplateId"
+              @click="handleApplyTemplate"
+            >
+              Terapkan Paket
+            </BaseButton>
+          </div>
         </div>
 
         <!-- Add Medicine to Prescription Form -->
@@ -2183,6 +2404,26 @@ onMounted(async () => {
           </div>
         </div>
       </div>
+
+      <!-- TAB ODONTOGRAM GIGI (POLI GIGI & MULUT - FASE 2) -->
+      <OdontogramChart
+        v-if="activeTab === 'odontogram' && currentVisit"
+        :visit-id="currentVisit.id"
+        :patient-id="currentVisit.patient_id"
+        :doctor-id="authStore.user?.id || ''"
+      />
+
+      <!-- TAB KURVA TUMBUH KEMBANG WHO (KIA & PEDIATRI - FASE 2) -->
+      <ChildGrowthChart
+        v-if="activeTab === 'growth' && currentVisit"
+        :visit-id="currentVisit.id"
+        :patient-id="currentVisit.patient_id"
+        :gender="(currentVisit as any).patient_gender || 'L'"
+        :initial-age-months="18"
+        :initial-weight="Number(activeVitals?.bb) || 10.5"
+        :initial-height="Number(activeVitals?.tb) || 82.0"
+        :initial-head-circ="Number(activeVitals?.lk) || 47.0"
+      />
     </div>
 
     <!-- ========================================================================= -->
@@ -2579,6 +2820,35 @@ onMounted(async () => {
           </div>
         </div>
       </template>
+    </BaseModal>
+
+    <!-- FASE 2: CDSS ALERT OVERRIDE MODAL -->
+    <BaseModal
+      :is-open="isCdssModalOpen"
+      title="Clinical Decision Support System (CDSS Alert)"
+      max-width="md"
+      @close="isCdssModalOpen = false"
+    >
+      <div class="space-y-4 text-center p-2">
+        <div class="w-14 h-14 rounded-full bg-red-100 text-red-600 flex items-center justify-center mx-auto shadow-inner">
+          <AlertTriangle class="w-8 h-8" />
+        </div>
+        <div>
+          <h3 class="text-sm font-bold text-red-700 uppercase tracking-wide">{{ cdssAlertData?.title }}</h3>
+          <p class="text-xs text-slate-700 mt-2 leading-relaxed bg-red-50 p-3 rounded-xl border border-red-200 text-left">
+            {{ cdssAlertData?.message }}
+          </p>
+        </div>
+
+        <div class="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+          <BaseButton variant="secondary" size="md" @click="isCdssModalOpen = false">
+            Batalkan Obat Ini
+          </BaseButton>
+          <BaseButton variant="danger" size="md" @click="proceedAddMedicineWithOverride">
+            Tetap Resepkan (Override)
+          </BaseButton>
+        </div>
+      </div>
     </BaseModal>
   </div>
 </template>

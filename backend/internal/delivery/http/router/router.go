@@ -25,6 +25,7 @@ type RouterParams struct {
 	InventoryHandler   *handler.InventoryHandler
 	MasterHandler      *handler.MasterHandler
 	AuditHandler       *handler.AuditHandler
+	Phase2Handler      *handler.Phase2Handler
 }
 
 func SetupRouter(p RouterParams) *chi.Mux {
@@ -68,10 +69,13 @@ func SetupRouter(p RouterParams) *chi.Mux {
 		v1.Post("/auth/refresh", p.AuthHandler.RefreshToken)
 		v1.Post("/auth/logout", p.AuthHandler.Logout)
 
-		// Public Endpoints (TV Display Antrean & Verifikasi Dokumen TTE)
+		// Public Endpoints (TV Display Antrean, Verifikasi Dokumen TTE, Kiosk Mandiri, Survei Pasien)
 		v1.Get("/public/verify-doc", p.BillingHandler.VerifyPublicDocument)
 		v1.Get("/public/queue/display", p.VisitHandler.GetVisits)
 		v1.Get("/public/queue/metrics", p.VisitHandler.GetQueueMetrics)
+		v1.Get("/public/kiosk/search", p.Phase2Handler.KioskSearchPatient)
+		v1.Post("/public/kiosk/checkin", p.Phase2Handler.KioskCheckin)
+		v1.Post("/public/surveys", p.Phase2Handler.CreatePatientSurvey)
 
 		// Protected Routes
 		v1.Group(func(auth chi.Router) {
@@ -277,6 +281,38 @@ func SetupRouter(p RouterParams) *chi.Mux {
 			// 11. REPORTS: P&L & Top Diseases (Fase 1)
 			auth.Get("/reports/pnl", p.BillingHandler.GetPnLReport)
 			auth.Get("/reports/top-diseases", p.BillingHandler.GetTopDiseases)
+
+			// 12. FASE 2: ODONTOGRAM (Poli Gigi)
+			auth.Get("/clinical/odontogram/visit/{visit_id}", p.Phase2Handler.GetOdontogramByVisit)
+			auth.Get("/clinical/odontogram/patient/{patient_id}", p.Phase2Handler.GetOdontogramByPatient)
+			auth.With(middleware.RequireRoles("SUPERADMIN", "DOCTOR")).Post("/clinical/odontogram", p.Phase2Handler.SaveOdontogram)
+
+			// 13. FASE 2: KURVA TUMBUH KEMBANG WHO (KIA & Pediatri)
+			auth.Get("/clinical/growth/patient/{patient_id}", p.Phase2Handler.GetGrowthRecordsByPatient)
+			auth.With(middleware.RequireRoles("SUPERADMIN", "DOCTOR", "NURSE")).Post("/clinical/growth", p.Phase2Handler.SaveGrowthRecord)
+
+			// 14. FASE 2: TEMPLATE PAKET RESEP DOKTER
+			auth.Get("/pharmacy/prescription-templates", p.Phase2Handler.GetPrescriptionTemplates)
+			auth.With(middleware.RequireRoles("SUPERADMIN", "DOCTOR")).Post("/pharmacy/prescription-templates", p.Phase2Handler.CreatePrescriptionTemplate)
+
+			// 15. FASE 2: JASA MEDIS TENAGA KESEHATAN (FEE SHARING)
+			auth.Get("/billing/fee-rules", p.Phase2Handler.GetDoctorFeeRules)
+			auth.Get("/billing/fees", p.Phase2Handler.GetDoctorFees)
+			auth.With(middleware.RequireRoles("SUPERADMIN", "CASHIER", "DOCTOR")).Post("/billing/fees", p.Phase2Handler.CreateDoctorFee)
+			auth.With(middleware.RequireRoles("SUPERADMIN", "CASHIER")).Post("/billing/fees/{id}/disburse", p.Phase2Handler.DisburseDoctorFee)
+
+			// 16. FASE 2: PIUTANG & KLAIM ASURANSI SWASTA / BPJS
+			auth.Get("/billing/claims", p.Phase2Handler.GetInsuranceClaims)
+			auth.With(middleware.RequireRoles("SUPERADMIN", "CASHIER")).Post("/billing/claims", p.Phase2Handler.CreateInsuranceClaim)
+			auth.With(middleware.RequireRoles("SUPERADMIN", "CASHIER")).Patch("/billing/claims/{id}/status", p.Phase2Handler.UpdateClaimStatus)
+
+			// 17. FASE 2: KAS KECIL (PETTY CASH) & BIAYA OPERASIONAL
+			auth.Get("/billing/petty-cash", p.Phase2Handler.GetPettyCashTransactions)
+			auth.With(middleware.RequireRoles("SUPERADMIN", "CASHIER")).Post("/billing/petty-cash", p.Phase2Handler.CreatePettyCashTransaction)
+			auth.Get("/billing/petty-cash/summary", p.Phase2Handler.GetPettyCashSummary)
+
+			// 18. FASE 2: INDEKS KEPUASAN MASYARAKAT (IKM) REPORT
+			auth.Get("/reports/ikm", p.Phase2Handler.GetIKMSummary)
 		})
 	})
 

@@ -44,6 +44,7 @@ func main() {
 	masterRepo := repository.NewMasterRepository(db)
 	auditRepo := repository.NewAuditRepository(db)
 	tokenRepo := repository.NewTokenRepository(db)
+	phase2Repo := repository.NewPhase2Repository(db)
 
 	// 4. Usecases
 	authUsecase := usecase.NewAuthUsecase(userRepo, auditRepo, tokenRepo, cfg)
@@ -58,6 +59,7 @@ func main() {
 	inventoryUsecase := usecase.NewInventoryUsecase(inventoryRepo, auditRepo)
 	masterUsecase := usecase.NewMasterUsecase(masterRepo)
 	auditUsecase := usecase.NewAuditUsecase(auditRepo)
+	phase2Usecase := usecase.NewPhase2Usecase(phase2Repo, visitRepo, patientRepo)
 
 	// 5. Handlers
 	authHandler := handler.NewAuthHandler(authUsecase, userUsecase)
@@ -72,6 +74,7 @@ func main() {
 	inventoryHandler := handler.NewInventoryHandler(inventoryUsecase)
 	masterHandler := handler.NewMasterHandler(masterUsecase)
 	auditHandler := handler.NewAuditHandler(auditUsecase)
+	phase2Handler := handler.NewPhase2Handler(phase2Usecase)
 
 	// 6. Router Setup
 	r := router.SetupRouter(router.RouterParams{
@@ -88,6 +91,7 @@ func main() {
 		InventoryHandler:   inventoryHandler,
 		MasterHandler:      masterHandler,
 		AuditHandler:       auditHandler,
+		Phase2Handler:      phase2Handler,
 	})
 
 	// 7. Server

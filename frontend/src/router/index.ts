@@ -22,6 +22,18 @@ const routes: RouteRecordRaw[] = [
     meta: { public: true },
   },
   {
+    path: '/kiosk',
+    name: 'Kiosk',
+    component: () => import('@/views/public/KioskView.vue'),
+    meta: { public: true },
+  },
+  {
+    path: '/survey',
+    name: 'Survey',
+    component: () => import('@/views/public/PublicSurveyView.vue'),
+    meta: { public: true },
+  },
+  {
     path: '/',
     component: MainLayout,
     redirect: () => {
